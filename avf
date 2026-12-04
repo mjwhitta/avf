@@ -37,67 +37,43 @@ example() {
     cat <<EOF
 {
   "obfsproxy": [
-    {
-      "from": "0.0.0.0:522",
-      "to": "192.168.1.15:443"
-    },
-    {
-      "from": "0.0.0.0:728",
-      "to": "192.168.1.15:443"
-    }
+    {"from": "0.0.0.0:522", "to": "192.168.1.15:443"},
+    {"from": "0.0.0.0:728", "to": "192.168.1.15:443"}
   ],
   "openvpn": [
     {
-      "clients": [
-        "user1",
-        "user2"
-      ],
+      "clients": ["user1", "user2"],
       "dns": "10.0.1.1",
       "endpoint": "vpn.your.tld",
       "iface": "eth0",
       "pool": "10.0.1.0/255.255.255.0",
       "port": "443/tcp",
-      "routes": [
-        "192.168.0.0/255.255.0.0"
-      ]
+      "routes": ["192.168.0.0/255.255.0.0"]
     },
     {
-      "clients": [
-        "user1",
-        "user2"
-      ],
+      "clients": ["user1", "user2"],
       "dns": "10.0.2.1",
       "endpoint": "vpn.your.tld",
       "iface": "eth0",
       "pool": "10.0.2.0/255.255.255.0",
       "port": "5353/udp",
-      "routes": [
-        "192.168.0.0/255.255.0.0"
-      ]
+      "routes": ["192.168.0.0/255.255.0.0"]
     }
   ],
-  "wireguard": {
-    "wg0": {
+  "wireguard": [
+    {
       "clients": [
-        {
-          "ip": "10.0.3.2",
-          "name": "user1"
-        },
-        {
-          "ip": "10.0.3.3",
-          "name": "user2"
-        }
+        {"ip": "10.0.3.2", "name": "user1"},
+        {"ip": "10.0.3.3", "name": "user2"}
       ],
       "dns": "10.0.3.1",
       "endpoint": "vpn.your.tld",
       "ip": "10.0.3.1/24",
       "port": 443,
       "#routes": "If nothing provided, all traffic goes thru tunnel",
-      "routes": [
-        "192.168.0.0/16"
-      ]
+      "routes": ["192.168.0.0/16"]
     }
-  }
+  ]
 }
 EOF
 }
@@ -248,9 +224,9 @@ join() { local IFS="$1"; shift; echo "$*"; }
 
 json_get() {
     if [[ $# -eq 1 ]]; then
-        jq -cMrS ".$1" "$conf" | sed -r "s/^null$//"
+        jq -c -M -r -S ".$1" "$conf" | sed -r "s/^null$//"
     elif [[ $# -eq 2 ]]; then
-        jq -cMrS ".$1" <<<"$2" | sed -r "s/^null$//"
+        jq -c -M -r -S ".$1" <<<"$2" | sed -r "s/^null$//"
     fi
 }
 
@@ -345,7 +321,8 @@ openvpn_gen_server() {
     subinfo "Generating OpenVPN server:$srv"
 
     ip="$(
-        ip -o a show dev "$iface" | grep -im 1 -oPs "inet\s+\K[^/]+"
+        ip -o a show dev "$iface" | \
+        grep -i -m 1 -o -P -s "inet\s+\K[^/]+"
     )"
 
     while read -r route; do
@@ -369,7 +346,8 @@ openvpn_gen_server() {
     cat >"/etc/openvpn/$srv.conf" <<EOF
 ca /etc/openvpn/pki/ca/ca.cert.pem
 cert /etc/openvpn/pki/certs/$endpoint.cert.pem
-dev tun
+dev tun$port$proto
+dev-type tun
 dh /etc/openvpn/dh/dh2048.pem
 $([[ "$proto" == "udp" ]] || echo -n "#")explicit-exit-notify 1
 group nobody
@@ -404,12 +382,11 @@ EOF
 qr() {
     local client="$2"
     local file
-    local iface="$1"
-    local port="$(json_get "wireguard.$iface.port")"
+    local port="$1"
 
     [[ -n $port ]] || return
 
-    file="/etc/wireguard/$iface/${client}$port.conf"
+    file="/etc/wireguard/wg$port/${client}$port.conf"
     if [[ -f "$file" ]]; then
         info "Full blocking tunnel:"
         sed -r -e "/^Al/d" -e "s/^#(Al.+\sblocking)/\1/" "$file" | \
@@ -423,7 +400,7 @@ qr() {
 }
 
 rebuild() {
-    local iface
+    local config
     local line
 
     if [[ ! -f /etc/openvpn/pki/.cfg ]]; then
@@ -444,9 +421,9 @@ EOF
 
     # Setup Wireguard
     if [[ -n $(json_get "wireguard") ]]; then
-        while read -r iface; do
-            setup_wireguard "$iface" "$(json_get "wireguard.$iface")"
-        done < <(json_get "wireguard|keys[]"); unset iface
+        while read -r config; do
+            setup_wireguard "$config"
+        done < <(json_get "wireguard[]"); unset config
     fi
 }
 
@@ -468,19 +445,18 @@ setup_openvpn() {
 
 setup_wireguard() {
     local client
-    local config="$2"
-    local iface="$1"
+    local config="$1"
     local ip
     local name
 
     # Setup Wireguard server
-    wg_gen_server "$config" "$iface"
+    wg_gen_server "$config"
 
     # Setup Wireguard clients
     while read -r client; do
         ip="$(json_get "ip" "$client")"
         name="$(json_get "name" "$client")"
-        wg_gen_client "$config" "$iface" "$ip" "$name"
+        wg_gen_client "$config" "$ip" "$name"
     done < <(json_get "clients[]" "$config"); unset client
 
     chown -R root:root /etc/wireguard
@@ -503,9 +479,9 @@ start() {
 
 json_get() {
     if [[ \$# -eq 1 ]]; then
-        jq -cMrS ".\$1" "$conf" | sed -r "s/^null$//"
+        jq -c -M -r -S ".\$1" "$conf" | sed -r "s/^null$//"
     elif [[ \$# -eq 2 ]]; then
-        jq -cMrS ".\$1" <<<"\$2" | sed -r "s/^null$//"
+        jq -c -M -r -S ".\$1" <<<"\$2" | sed -r "s/^null$//"
     fi
 }
 
@@ -545,10 +521,10 @@ EOF
 
     # Start Wireguard services
     if [[ -n $(json_get "wireguard") ]]; then
-        while read -r iface; do
-            rc-update add "wg-quick.$iface"
-            rc-service "wg-quick.$iface" start
-        done < <(json_get "wireguard|keys[]"); unset iface
+        while read -r port; do
+            rc-update add "wg-quick.wg$port"
+            rc-service "wg-quick.wg$port" start
+        done < <(json_get "wireguard[]|.port"); unset port
     fi
 }
 
@@ -594,11 +570,11 @@ OPTIONS
         --no-color    Disable colorized output
 
 ACTIONS
-    down|teardown          Erase all VPN configs
-    ex|example             Generate an example config
-    fw|iptables            Generate iptables rules
-    qr <iface> <client>    Generate qrcodes for wireguard client
-    up|setup               Build all VPN configs
+    down|teardown         Erase all VPN configs
+    ex|example            Generate an example config
+    fw|iptables           Generate iptables rules
+    qr <port> <client>    Generate qrcodes for wireguard client
+    up|setup              Build all VPN configs
 
 QUICK START
 
@@ -622,9 +598,9 @@ wg_gen_client() {
     local dns="$(json_get "dns" "$config")"
     local endpoint="$(json_get "endpoint" "$config")"
     local file
-    local iface="$2"
-    local ip="$3"
-    local name="$4"
+    local iface
+    local ip="$2"
+    local name="$3"
     local port="$(json_get "port" "$config")"
     local priv
     local psk
@@ -633,6 +609,8 @@ wg_gen_client() {
     local server="$endpoint:$port"
     local subnet
     local tmp="$name$port"
+
+    iface="wg$port"
 
     file="/etc/wireguard/$iface/$tmp.conf"
 
@@ -646,7 +624,9 @@ wg_gen_client() {
     priv="$(wg genkey)"
     psk="$(wg genpsk)"
     pub="$(wg pubkey <<<"$priv")"
-    subnet="$(busybox ipcalc -n "$cidr" | grep -ioPs "network.\K.+")"
+    subnet="$(
+        busybox ipcalc -n "$cidr" | grep -i -o -P -s "network.\K.+"
+    )"
     subnet+="/${cidr##*/}"
 
     cat >>"/etc/wireguard/$iface.conf" <<EOF
@@ -678,7 +658,7 @@ Endpoint = $server
 PersistentKeepalive = 25
 PresharedKey = $psk
 PublicKey = $(
-    grep -ioPs "PrivateKey\s*\=\s*\K.+" \
+    grep -i -o -P -s "PrivateKey\s*\=\s*\K.+" \
     "/etc/wireguard/$iface.conf" | wg pubkey
 )
 EOF
@@ -686,14 +666,16 @@ EOF
 
 wg_gen_server() {
     local config="$1"
-    local iface="$2"
+    local iface
     local ip="$(json_get "ip" "$config")"
     local port="$(json_get "port" "$config")"
     local priv
 
+    iface="wg$port"
+
     if [[ -f /etc/wireguard/$iface.conf ]] && [[ -z $force ]]; then
         warn "Server $iface already exists. Use --force to overwrite."
-        ln -s -f /etc/init.d/wg-quick "/etc/init.d/wg-quick.$iface"
+        ln -f -s /etc/init.d/wg-quick "/etc/init.d/wg-quick.$iface"
         return
     fi
 
@@ -708,7 +690,7 @@ ListenPort = $port
 PrivateKey = $priv
 EOF
 
-    ln -s -f /etc/init.d/wg-quick "/etc/init.d/wg-quick.$iface"
+    ln -f -s /etc/init.d/wg-quick "/etc/init.d/wg-quick.$iface"
 }
 
 wipe() {
